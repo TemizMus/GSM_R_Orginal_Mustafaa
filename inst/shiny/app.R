@@ -72,6 +72,28 @@ classifier_label <- function(method) {
          knn = "K-Nearest Neighbors", xgb = "XGBoost", method)
 }
 
+# Assemble BRIDGE hyperparameters from prefixed inputs, so the Data tab
+# (prefix "bridge") and the Grouping tab (prefix "g_bridge") build an identical
+# args list. min/max group size are passed explicitly (their input ids differ).
+build_bridge_args <- function(input, prefix, min_size, max_size) {
+  g <- function(suf, default) input[[paste0(prefix, "_", suf)]] %||% default
+  res_grid <- as.numeric(strsplit(g("resolution", "0.5,1,1.5,2"),
+                                  "[,[:space:]]+")[[1]])
+  res_grid <- res_grid[is.finite(res_grid) & res_grid > 0]
+  if (!length(res_grid)) res_grid <- c(0.5, 1, 1.5, 2)
+  mg <- suppressWarnings(as.integer(g("max_genes", NA)))
+  if (length(mg) == 0 || is.na(mg) || mg <= 0) mg <- NULL
+  list(
+    lambda = g("lambda", 0.1), beta = g("beta", 0.5),
+    lambda2 = g("lambda2", 0.05), lambda1 = g("lambda1", 0.25),
+    resolution = res_grid, tau = g("tau", 0.6),
+    data_type = g("data_type", "gaussian"),
+    precision_method = g("precision", "glasso"),
+    prefilter = g("prefilter", "none"), max_genes = mg,
+    min_size = min_size, max_size = max_size, verbose = FALSE
+  )
+}
+
 # Snapshot the run settings (with concrete numbers) so the GSM tab can show
 # exactly what a run used — grouping, shaving, pre-score, scoring, modeling.
 build_run_config <- function(input, rv) {
@@ -709,11 +731,128 @@ ui <- page_navbar(
     )
   ),
 
-  # ── Tab 3: Pre-Scoring ──────────────────────────────────────────────────
+  # ── Tab 3: Grouping (G) — run a grouping method and inspect it ───────────
+  nav_flow_sep(),
+  nav_panel(
+    value = "grouping",
+    title = nav_step_title("3", "\U0001F9E9", "Grouping"),
+    layout_sidebar(
+      sidebar = sidebar(
+        width = 300, open = TRUE,
+        tags$div(class = "sidebar-title", "\U0001F9E9 Grouping (G)"),
+        tags$p(class = "text-muted", style = "font-size:0.85rem;",
+               "Run a grouping method on the loaded data, inspect the groups it produces, then apply the one you want to the pipeline (Pre-Score / GSM)."),
+        actionButton("g_apply", "✅ Apply active tab to pipeline",
+                     class = "btn-success w-100"),
+        tags$hr(),
+        uiOutput("g_active_status")
+      ),
+      navset_card_tab(
+        id = "g_method_tabs",
+
+        # ── Method: From file ──────────────────────────────────────────
+        nav_panel(
+          title = "\U0001F4C1 From file", value = "g_file",
+          layout_columns(
+            col_widths = c(4, 8),
+            card(
+              card_header("Inputs"),
+              tags$p(class = "text-muted", style = "font-size:0.82rem;",
+                     "Read a predefined grouping (2-column CSV or GMT) and see how it maps onto the loaded expression matrix."),
+              fileInput("g_file_upload", "Grouping file",
+                        accept = c(".csv", ".tsv", ".gmt", ".txt")),
+              selectInput("g_file_format", "Format",
+                          choices = c("Auto-detect" = "auto",
+                                      "2-column CSV" = "csv", "GMT" = "gmt")),
+              actionButton("g_file_run", "\U0001F680 Run grouping",
+                           class = "btn-primary w-100")
+            ),
+            tags$div(
+              uiOutput("g_file_valueboxes"),
+              card(full_screen = TRUE, card_header("Groups"),
+                   DTOutput("g_file_groups_dt")),
+              card(full_screen = TRUE, card_header("Group-size distribution"),
+                   plotOutput("g_file_size_hist", height = "240px"))
+            )
+          )
+        ),
+
+        # ── Method: BRIDGE ─────────────────────────────────────────────
+        nav_panel(
+          title = "\U0001F309 BRIDGE", value = "g_bridge",
+          layout_columns(
+            col_widths = c(4, 8),
+            card(
+              card_header("Inputs"),
+              tags$p(class = "text-muted", style = "font-size:0.82rem;",
+                     "Data-driven grouping from expression + labels, regularized by a prior graph. This runs on ALL samples (exploratory); applied to the pipeline it is re-derived per training fold."),
+              selectInput("g_bridge_prior_source", "Prior graph source",
+                          choices = c("Loaded grouping file" = "loaded",
+                                      "Upload edge list / grouping" = "upload",
+                                      "None (data-driven)" = "none")),
+              conditionalPanel(
+                condition = "input.g_bridge_prior_source == 'upload'",
+                fileInput("g_bridge_prior_file", "Prior file",
+                          accept = c(".csv", ".tsv", ".txt"))
+              ),
+              selectInput("g_bridge_data_type", "Data type",
+                          choices = c("Gaussian" = "gaussian",
+                                      "Nonparanormal" = "nonparanormal",
+                                      "Compositional (coming soon)" = "compositional")),
+              selectInput("g_bridge_prefilter", "Speed pre-filter (label-blind)",
+                          choices = c("None" = "none",
+                                      "Top-variance genes" = "variance",
+                                      "Prior-graph genes only" = "prior")),
+              layout_columns(col_widths = c(6, 6),
+                selectInput("g_bridge_precision", "Estimator",
+                            choices = c("glasso" = "glasso", "mb / fast" = "mb")),
+                numericInput("g_bridge_max_genes", "Max genes", value = 1000, min = 10, step = 50)
+              ),
+              tags$details(
+                tags$summary(class = "text-muted", style = "cursor:pointer; font-size:0.85rem;",
+                             "⚙️ Advanced hyperparameters"),
+                tags$div(style = "margin-top:6px;",
+                  layout_columns(col_widths = c(6, 6),
+                    numericInput("g_bridge_lambda", "lambda", value = 0.1, min = 0, step = 0.01),
+                    numericInput("g_bridge_beta", "beta", value = 0.5, min = 0, max = 0.99, step = 0.05)
+                  ),
+                  layout_columns(col_widths = c(6, 6),
+                    numericInput("g_bridge_lambda2", "lambda2", value = 0.05, min = 0, step = 0.01),
+                    numericInput("g_bridge_lambda1", "lambda1", value = 0.25, min = 0, step = 0.05)
+                  ),
+                  textInput("g_bridge_resolution", "Resolution grid", value = "0.5, 1, 1.5, 2"),
+                  sliderInput("g_bridge_tau", "tau (stability)", min = 0, max = 1, value = 0.6, step = 0.05),
+                  layout_columns(col_widths = c(6, 6),
+                    numericInput("g_bridge_min_size", "Min size", value = 5, min = 1),
+                    numericInput("g_bridge_max_size", "Max size", value = 500, min = 10)
+                  )
+                )
+              ),
+              actionButton("g_bridge_run", "\U0001F680 Run BRIDGE grouping",
+                           class = "btn-primary w-100")
+            ),
+            tags$div(
+              uiOutput("g_bridge_valueboxes"),
+              uiOutput("g_bridge_diag_card"),
+              card(full_screen = TRUE, card_header("Modules (J = D + λ₁C − λ₂|M|)"),
+                   DTOutput("g_bridge_modules_dt")),
+              card(full_screen = TRUE, card_header("Module-size distribution"),
+                   plotOutput("g_bridge_size_hist", height = "240px")),
+              card(full_screen = TRUE,
+                   card_header("Differential-network modules"),
+                   visNetwork::visNetworkOutput("g_bridge_network", height = "420px"))
+            )
+          )
+        )
+      )
+    )
+  ),
+
+  # ── Tab 4: Pre-Scoring ──────────────────────────────────────────────────
   nav_flow_sep(),
   nav_panel(
     value = "prescore",
-    title = nav_step_title("3", "\U0001F4CA", "Pre-Score"),
+    title = nav_step_title("4", "\U0001F4CA", "Pre-Score"),
     layout_sidebar(
       sidebar = sidebar(
         title = "\U2699\UFE0F Pre-Score — Settings",
@@ -849,7 +988,7 @@ ui <- page_navbar(
   nav_flow_sep(),
   nav_panel(
     value = "score",
-    title = nav_step_title("4", "\U0001F3AF", "GSM"),
+    title = nav_step_title("5", "\U0001F3AF", "GSM"),
     layout_sidebar(
       sidebar = sidebar(
         title = "\U2699\UFE0F GSM — Settings",
@@ -975,6 +1114,10 @@ ui <- page_navbar(
                        class = "btn-danger btn-sm")
         ),
         uiOutput("mccv_live_status"),
+        card(
+          card_header("Live: per-fold progress (updates every second)"),
+          uiOutput("mccv_fold_progress")
+        ),
         layout_columns(
           col_widths = c(6, 6),
           card(
@@ -1433,6 +1576,10 @@ server <- function(input, output, session) {
     collapse_result = NULL,
     collapsed       = FALSE,
 
+    # Grouping (G) tab — standalone run + inspect results per method
+    g_file   = NULL,   # list(groups)
+    g_bridge = NULL,   # list(groups, diagnostics, summary, graph, spec)
+
     # Pre-score
     prescore_groups = NULL,
     prescored       = FALSE,
@@ -1607,16 +1754,6 @@ server <- function(input, output, session) {
             }
           }
 
-          # Parse the resolution grid text field into a numeric vector.
-          res_grid <- as.numeric(strsplit(
-            input$bridge_resolution %||% "0.5,1,1.5,2", "[,[:space:]]+")[[1]])
-          res_grid <- res_grid[is.finite(res_grid) & res_grid > 0]
-          if (!length(res_grid)) res_grid <- c(0.5, 1, 1.5, 2)
-
-          max_genes <- suppressWarnings(as.integer(input$bridge_max_genes))
-          if (length(max_genes) == 0 || is.na(max_genes) || max_genes <= 0)
-            max_genes <- NULL
-
           # Resolve the label-free prior ONCE so the same object can be reused
           # for every CV fold (stored on grouping_spec below).
           prior_obj <- switch(prior_source,
@@ -1624,21 +1761,9 @@ server <- function(input, output, session) {
             groups = prior_groups,
             file   = bridge_read_prior_file(prior_file))
 
-          bridge_args <- list(
-            lambda    = input$bridge_lambda %||% 0.1,
-            beta      = input$bridge_beta %||% 0.5,
-            lambda2   = input$bridge_lambda2 %||% 0.05,
-            lambda1   = input$bridge_lambda1 %||% 0.25,
-            resolution = res_grid,
-            tau       = input$bridge_tau %||% 0.6,
-            data_type = input$bridge_data_type %||% "gaussian",
-            precision_method = input$bridge_precision %||% "glasso",
-            prefilter = input$bridge_prefilter %||% "none",
-            max_genes = max_genes,
-            min_size  = input$min_group_size,
-            max_size  = input$max_group_size,
-            verbose   = FALSE
-          )
+          bridge_args <- build_bridge_args(input, "bridge",
+                                           input$min_group_size,
+                                           input$max_group_size)
 
           # Recipe carried on the dataset so folds re-derive groups train-only.
           grouping_spec <- list(
@@ -1881,6 +2006,17 @@ server <- function(input, output, session) {
     sizes <- vapply(rv$dataset$groups, length, integer(1))
     par(bg = "transparent", col.axis = "#aaaaaa", col.lab = "#aaaaaa",
         col.main = "#cccccc", fg = "#555555", mar = c(4, 4, 2, 1))
+    # Deferred BRIDGE (no preview groups): nothing to histogram — explain instead.
+    if (length(sizes) == 0) {
+      plot.new()
+      text(0.5, 0.5, paste0(
+        "BRIDGE groups are derived per training fold.\n",
+        "No preview groups to plot.\n",
+        "Run the GSM tab to see per-fold groups,\n",
+        "or tick 'Compute discovery preview now' on the Data tab."),
+        col = "#aaaaaa", cex = 1.05)
+      return(invisible())
+    }
     hist(sizes, breaks = 30, col = "#4a90d9", border = NA,
          main = "", xlab = "Genes per group", ylab = "Frequency", las = 1)
     abline(v = median(sizes), col = "#f1c232", lwd = 2, lty = 2)
@@ -2599,6 +2735,9 @@ server <- function(input, output, session) {
         mc$fold_started <- list()
         mc$summary_open <- FALSE
         mc$last_summary <- NULL
+        # Per-fold live-progress files written by the forked workers.
+        mc$progress_dir <- tempfile("gsm_mccv_")
+        dir.create(mc$progress_dir, showWarnings = FALSE)
         showNotification(sprintf("🚀 Starting Parallel MCCV: %d folds on %d core(s)…",
                                  mc$n, mc$cores), type = "message", duration = 5)
       }
@@ -2743,8 +2882,12 @@ server <- function(input, output, session) {
         running <- mc$running
         queue   <- mc$queue
         started <- mc$fold_started
+        pdir    <- mc$progress_dir     # read reactive HERE (parent), not in fork
         while (length(running) < cores && length(queue) > 0) {
           idx <- queue[1]; queue <- queue[-1]
+          # Plain-string path built in the parent; the fork must not touch any
+          # reactive object (would error: reactive context accessed cross-process).
+          pf <- file.path(pdir, paste0("fold_", idx, ".txt"))
           job <- parallel::mcparallel(
             tryCatch(
               mccv_run_fold(
@@ -2757,7 +2900,8 @@ server <- function(input, output, session) {
                 fdr_alpha = p$fdr_alpha %||% 0.05,
                 shave_method = p$shave_method %||% "fdr", shave_k = p$shave_k %||% 100,
                 normalize = p$normalize %||% FALSE,
-                seed = p$seed),
+                seed = p$seed,
+                progress_file = pf),
               error = function(e) list(fold = idx, status = "error",
                                        error_message = conditionMessage(e))),
             name = as.character(idx))
@@ -2782,7 +2926,9 @@ server <- function(input, output, session) {
             fdr_alpha = p$fdr_alpha %||% 0.05,
             shave_method = p$shave_method %||% "fdr", shave_k = p$shave_k %||% 100,
             normalize = p$normalize %||% FALSE,
-            seed = p$seed),
+            seed = p$seed,
+            progress_file = file.path(mc$progress_dir,
+                                      paste0("fold_", idx, ".txt"))),
           error = function(e) list(fold = idx, status = "error",
                                    error_message = conditionMessage(e)))
         folds <- mc$folds; folds[[idx]] <- fr; mc$folds <- folds
@@ -2973,6 +3119,50 @@ server <- function(input, output, session) {
         tags$span(class = "text-muted", gsub("_", " ", nm)),
         tags$b(sprintf("%.3f", means[[nm]])))
     }))
+  })
+
+  # ── Live per-fold progress: reads each forked worker's stage file ─────────
+  output$mccv_fold_progress <- renderUI({
+    req(mc$active)
+    invalidateLater(1000)                       # tick the elapsed clocks
+    n <- mc$n %||% 0L
+    if (n == 0) return(tags$p(class = "text-muted", "Preparing folds…"))
+    now <- as.numeric(difftime(Sys.time(), mc$t0, units = "secs"))
+    running_names <- names(mc$running)
+    started <- mc$fold_started
+    dir <- mc$progress_dir %||% ""
+    fmt <- function(s) { s <- max(0L, as.integer(round(s))); sprintf("%d:%02d", s %/% 60L, s %% 60L) }
+    read_stage <- function(i) {
+      f <- file.path(dir, paste0("fold_", i, ".txt"))
+      if (nzchar(dir) && file.exists(f)) {
+        v <- tryCatch(readLines(f, warn = FALSE), error = function(e) character(0))
+        if (length(v)) return(utils::tail(v, 1))
+      }
+      ""
+    }
+    rows <- lapply(seq_len(n), function(i) {
+      done <- !is.null(mc$folds[[i]])
+      if (done) {
+        ok <- identical(mc$folds[[i]]$status, "success")
+        icon <- if (ok) "✅" else "❌"
+        txt  <- if (ok) "done" else paste0("failed: ", mc$folds[[i]]$error_message %||% "error")
+        el   <- ""
+      } else if (as.character(i) %in% running_names) {
+        icon <- "⏳"
+        stg  <- read_stage(i); if (!nzchar(stg)) stg <- "starting"
+        st   <- started[[as.character(i)]] %||% now
+        el   <- fmt(now - st)
+        txt  <- stg
+      } else {
+        icon <- "•"; txt <- "queued"; el <- ""
+      }
+      col <- if (grepl("^failed", txt)) "#e06666" else "#aaaaaa"
+      tags$div(style = "display:flex; justify-content:space-between; gap:10px; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.05);",
+        tags$span(sprintf("%s Fold %d", icon, i)),
+        tags$span(style = sprintf("text-align:right; color:%s;", col),
+                  paste0(txt, if (nzchar(el)) paste0("  ·  ", el) else "")))
+    })
+    tagList(rows)
   })
 
   # ── Run configuration panel: exactly what this run used, with numbers ─────
@@ -3464,6 +3654,197 @@ server <- function(input, output, session) {
   .dt <- function(df, page = 15, dom = "ftp")
     datatable(df, options = list(pageLength = page, dom = dom, scrollX = TRUE),
               rownames = FALSE, class = "compact stripe")
+
+  # ══ Grouping (G) tab ════════════════════════════════════════════════════
+  # Shared renderers for the "run a grouping method and inspect it" surface.
+  .g_valueboxes <- function(groups, expr) {
+    sizes <- vapply(groups, length, integer(1))
+    genes <- unique(unlist(groups))
+    cov <- if (nrow(expr) > 0)
+      round(100 * length(intersect(genes, rownames(expr))) / nrow(expr), 1) else 0
+    layout_columns(
+      col_widths = c(3, 3, 3, 3),
+      value_box_ui(length(groups), "Groups", "\U0001F9E9"),
+      value_box_ui(format(length(genes), big.mark = ","), "Unique genes", "\U0001F9EC"),
+      value_box_ui(if (length(sizes)) stats::median(sizes) else 0, "Median size", "\U0001F4CF"),
+      value_box_ui(paste0(cov, "%"), "Gene coverage", "\U0001F4CA")
+    )
+  }
+  .g_groups_df <- function(groups, scores = NULL) {
+    if (length(groups) == 0) return(data.frame(Group = character(0)))
+    df <- data.frame(
+      Group = names(groups),
+      Genes = vapply(groups, length, integer(1)),
+      Members = vapply(groups, function(g) {
+        s <- paste(utils::head(g, 12), collapse = ", ")
+        if (length(g) > 12) paste0(s, ", …") else s
+      }, character(1)),
+      row.names = NULL, stringsAsFactors = FALSE)
+    if (!is.null(scores) && length(scores) == nrow(df)) {
+      df <- cbind(df[1:2], Score = round(as.numeric(scores), 4), Members = df$Members)
+      df <- df[order(-df$Score), , drop = FALSE]
+    } else {
+      df <- df[order(-df$Genes), , drop = FALSE]
+    }
+    df
+  }
+  .g_size_hist <- function(groups, col = "#4a90d9") {
+    sizes <- vapply(groups, length, integer(1))
+    par(bg = "transparent", col.axis = "#aaaaaa", col.lab = "#aaaaaa",
+        col.main = "#cccccc", fg = "#555555", mar = c(4, 4, 2, 1))
+    if (length(sizes) == 0) { plot.new(); text(0.5, 0.5, "No groups yet.", col = "#aaaaaa"); return(invisible()) }
+    hist(sizes, breaks = max(5, min(30, length(sizes))), col = col, border = NA,
+         main = "", xlab = "Genes per group", ylab = "Frequency", las = 1)
+    abline(v = stats::median(sizes), col = "#f1c232", lwd = 2, lty = 2)
+  }
+  .g_expr <- function() rv$dataset$expr
+
+  # ── From-file method: run + render ───────────────────────────────────────
+  observeEvent(input$g_file_run, {
+    req(rv$dataset)
+    if (is.null(input$g_file_upload))
+      return(showNotification("⚠️ Upload a grouping file first.", type = "warning"))
+    tryCatch({
+      groups <- compute_grouping("file", file = input$g_file_upload$datapath,
+                                 format = input$g_file_format)
+      rv$g_file <- list(groups = groups)
+      showNotification(sprintf("✅ Loaded %d group(s).", length(groups)), type = "message")
+    }, error = function(e)
+      showNotification(paste("❌", e$message), type = "error", duration = 10))
+  })
+  output$g_file_valueboxes <- renderUI({ req(rv$g_file); .g_valueboxes(rv$g_file$groups, .g_expr()) })
+  output$g_file_groups_dt   <- renderDT({ req(rv$g_file); .dt(.g_groups_df(rv$g_file$groups)) })
+  output$g_file_size_hist   <- renderPlot({ req(rv$g_file); .g_size_hist(rv$g_file$groups) }, bg = "transparent")
+
+  # ── BRIDGE method: run (all samples, exploratory) + rich render ──────────
+  observeEvent(input$g_bridge_run, {
+    req(rv$dataset)
+    session$sendCustomMessage("disableBtn", "g_bridge_run")
+    on.exit(session$sendCustomMessage("enableBtn", "g_bridge_run"))
+    tryCatch({
+      prior_obj <- switch(input$g_bridge_prior_source %||% "none",
+        none   = NULL,
+        loaded = {
+          validate(need(!is.null(rv$groups) && length(rv$groups) > 0,
+                        "No grouping file is loaded (Data tab). Choose 'Upload' or 'None'."))
+          rv$groups
+        },
+        upload = {
+          validate(need(!is.null(input$g_bridge_prior_file),
+                        "Upload a prior file, or choose a different source."))
+          bridge_read_prior_file(input$g_bridge_prior_file$datapath)
+        })
+      args <- build_bridge_args(input, "g_bridge",
+                                input$g_bridge_min_size, input$g_bridge_max_size)
+      res <- withProgress(message = "Running BRIDGE grouping (all samples)…", value = 0.3, {
+        do.call(bridge_grouping, c(list(X = rv$dataset$expr, y = rv$dataset$labels,
+                                        B = prior_obj, details = TRUE), args))
+      })
+      validate(need(length(res) > 0,
+                    "BRIDGE produced no groups. Lower tau/min size or adjust lambda."))
+      rv$g_bridge <- list(
+        groups = res, diagnostics = attr(res, "diagnostics"),
+        summary = attr(res, "summary"), graph = attr(res, "graph"),
+        spec = list(method = "bridge", prior = prior_obj, args = args))
+      showNotification(sprintf("✅ BRIDGE derived %d module(s).", length(res)), type = "message")
+    }, error = function(e)
+      showNotification(paste("❌", e$message), type = "error", duration = 12))
+  })
+  output$g_bridge_valueboxes <- renderUI({ req(rv$g_bridge); .g_valueboxes(rv$g_bridge$groups, .g_expr()) })
+  output$g_bridge_size_hist  <- renderPlot({ req(rv$g_bridge); .g_size_hist(rv$g_bridge$groups, "#6aa84f") }, bg = "transparent")
+  output$g_bridge_modules_dt <- renderDT({
+    req(rv$g_bridge)
+    d <- rv$g_bridge$diagnostics
+    validate(need(!is.null(d) && nrow(d) > 0, "No modules."))
+    gr <- rv$g_bridge$groups
+    d$genes <- vapply(d$module, function(m) {
+      g <- gr[[m]]; s <- paste(utils::head(g, 10), collapse = ", ")
+      if (length(g) > 10) paste0(s, ", …") else s
+    }, character(1))
+    d[2:6] <- lapply(d[2:6], function(x) if (is.numeric(x)) round(x, 4) else x)
+    .dt(d[order(-d$J), c("module", "size", "J", "D", "C", "stability", "genes")])
+  })
+  output$g_bridge_diag_card <- renderUI({
+    req(rv$g_bridge); s <- rv$g_bridge$summary
+    if (is.null(s)) return(NULL)
+    chip <- function(lab, val) tags$div(
+      style = "flex:1 1 130px; text-align:center; padding:8px; background:rgba(255,255,255,0.04); border-radius:8px;",
+      tags$div(class = "text-muted", style = "font-size:.7rem; text-transform:uppercase;", lab),
+      tags$div(style = "font-size:1.05rem; font-weight:700;", val))
+    sweep <- paste(sprintf("r%s: %d", names(s$res_counts), s$res_counts), collapse = "  ·  ")
+    tags$div(class = "card", style = "margin-bottom:12px; padding:12px;",
+      tags$div(style = "font-weight:700; margin-bottom:8px;", "🔬 BRIDGE diagnostics"),
+      tags$div(style = "display:flex; flex-wrap:wrap; gap:10px;",
+        chip("Pre-filter kept", sprintf("%d / %d", s$prefilter_kept, s$n_features_total %||% s$prefilter_kept)),
+        chip("Est. features", s$n_features),
+        chip("Backend", s$backend),
+        chip("Candidates → selected", sprintf("%d → %d", s$n_candidates, nrow(rv$g_bridge$diagnostics))),
+        chip("Prior genes / edges", sprintf("%d / %d", s$prior_genes, s$prior_edges))),
+      tags$div(class = "text-muted", style = "margin-top:8px; font-size:0.82rem;",
+               paste0("Modules per resolution — ", sweep)))
+  })
+  output$g_bridge_network <- visNetwork::renderVisNetwork({
+    req(rv$g_bridge)
+    validate(need(requireNamespace("visNetwork", quietly = TRUE),
+                  "Install 'visNetwork' for the interactive network."))
+    edges <- rv$g_bridge$graph
+    validate(need(!is.null(edges) && nrow(edges) > 0, "No differential-network edges to show."))
+    # Map each gene to its (first) selected module for colouring.
+    gr <- rv$g_bridge$groups
+    g2m <- stats::setNames(rep(names(gr), lengths(gr)), unlist(gr))
+    nodes_id <- union(edges$from, edges$to)
+    nodes <- data.frame(id = nodes_id, label = nodes_id,
+                        group = g2m[nodes_id] %||% "—", stringsAsFactors = FALSE)
+     e <- data.frame(from = edges$from, to = edges$to,
+                     value = edges$weight, stringsAsFactors = FALSE)
+    visNetwork::visNetwork(nodes, e) |>
+      visNetwork::visIgraphLayout(layout = "layout_with_fr") |>
+      visNetwork::visOptions(highlightNearest = list(enabled = TRUE, degree = 1),
+                             nodesIdSelection = FALSE) |>
+      visNetwork::visInteraction(tooltipDelay = 100) |>
+      visNetwork::visPhysics(stabilization = TRUE)
+  })
+
+  # ── Apply the active method's grouping to the pipeline ───────────────────
+  observeEvent(input$g_apply, {
+    req(rv$dataset)
+    method_tab <- input$g_method_tabs %||% "g_file"
+    tryCatch({
+      ds <- if (identical(method_tab, "g_bridge")) {
+        validate(need(!is.null(rv$g_bridge), "Run BRIDGE first."))
+        # Commit the deferred recipe (leakage-free): groups re-derived per fold.
+        gsm_dataset(rv$dataset$expr, rv$dataset$labels, groups = list(),
+                    min_group_size = input$g_bridge_min_size %||% 5,
+                    max_group_size = input$g_bridge_max_size %||% 500,
+                    grouping_spec = rv$g_bridge$spec)
+      } else {
+        validate(need(!is.null(rv$g_file), "Run a file grouping first."))
+        gsm_dataset(rv$dataset$expr, rv$dataset$labels, rv$g_file$groups,
+                    min_group_size = input$min_group_size %||% 5,
+                    max_group_size = input$max_group_size %||% 500)
+      }
+      rv$dataset <- ds
+      rv$groups  <- ds$groups
+      # Reset downstream so Pre-Score / GSM don't show stale results.
+      rv$collapsed <- FALSE; rv$prescored <- FALSE; rv$scored <- FALSE
+      rv$prescore_groups <- NULL; rv$score_results <- NULL; rv$mccv_results <- NULL
+      showNotification(sprintf("✅ Applied %s grouping to the pipeline.",
+                               if (identical(method_tab, "g_bridge")) "BRIDGE (per-fold)" else "file"),
+                       type = "message")
+    }, error = function(e)
+      showNotification(paste("❌", e$message), type = "error", duration = 10))
+  })
+  output$g_active_status <- renderUI({
+    req(rv$dataset)
+    gm <- rv$dataset$params$grouping_method %||% "file"
+    n  <- rv$dataset$params$n_groups
+    val <- if (gm == "bridge" && n == 0) "BRIDGE (per-fold)"
+           else sprintf("%s — %d groups", if (gm == "bridge") "BRIDGE" else "file", n)
+    tags$div(
+      tags$div(class = "text-muted", style = "font-size:0.78rem; text-transform:uppercase;",
+               "Active pipeline grouping"),
+      tags$div(style = "font-weight:700; font-size:1.0rem; color:#4a90d9;", val))
+  })
 
   output$rra_group_table <- renderDT({
     tb <- gsmR:::gsm_tbl_group_rra(.mccv_folds())

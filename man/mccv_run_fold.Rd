@@ -20,7 +20,8 @@ mccv_run_fold(
   shave_method = "fdr",
   shave_k = 100,
   normalize = FALSE,
-  seed = 42
+  seed = 42,
+  progress_file = NULL
 )
 }
 \arguments{

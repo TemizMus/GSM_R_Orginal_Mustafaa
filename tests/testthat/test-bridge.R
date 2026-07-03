@@ -86,6 +86,39 @@ test_that("bridge_grouping returns groups in the correct format", {
 })
 
 
+test_that("bridge_grouping(details=TRUE) attaches diagnostics/summary/graph", {
+  skip_if_not_installed("Matrix")
+  skip_if_not_installed("igraph")
+  skip_if(!.has_backend(), "no graphical-lasso backend installed")
+
+  d <- .make_bridge_data()
+  g0 <- bridge_grouping(d$X, d$y, B = list(known = d$module),
+                        resolution = c(1, 1.5), tau = 0.4, min_size = 3,
+                        verbose = FALSE)
+  g1 <- bridge_grouping(d$X, d$y, B = list(known = d$module),
+                        resolution = c(1, 1.5), tau = 0.4, min_size = 3,
+                        verbose = FALSE, details = TRUE)
+
+  # Same groups whether or not details are requested.
+  expect_identical(lapply(g0, sort), lapply(g1, sort))
+
+  diag <- attr(g1, "diagnostics")
+  expect_s3_class(diag, "data.frame")
+  expect_equal(nrow(diag), length(g1))                 # one row per selected module
+  expect_true(all(c("module", "size", "J", "D", "C", "stability") %in% names(diag)))
+
+  s <- attr(g1, "summary")
+  expect_true(all(c("n_candidates", "prefilter_kept", "backend",
+                    "prior_genes", "prior_edges") %in% names(s)))
+
+  gr <- attr(g1, "graph")
+  expect_s3_class(gr, "data.frame")
+  expect_true(all(c("from", "to", "weight") %in% names(gr)))
+  # details=FALSE must carry none of these.
+  expect_null(attr(g0, "diagnostics"))
+})
+
+
 test_that("bridge_grouping works with B = NULL (data-driven) and warns", {
   skip_if_not_installed("igraph")
   skip_if(!.has_backend(), "no graphical-lasso backend installed")
